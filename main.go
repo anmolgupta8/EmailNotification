@@ -1,72 +1,41 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
-	"os"
-	"strings"
-	"sync"
-	"time"
+
+	"Wealthy/interfaces"
+	"Wealthy/providers"
+	"Wealthy/service"
 )
 
-func sendEmail(emailId string, title string, content string) {
-	// Send email to emailId
-	fmt.Printf("Sending email to %s with title %s and content %s\n", emailId, title, content)
-}
-
-func processEmail(email Email, wg *sync.WaitGroup) {
-	defer wg.Done()
-	// fmt.Printf("Processing email: %s\n", emailId)
-	sendEmail(email.emailId, email.title, email.content)
-	time.Sleep(20 * time.Millisecond)
-}
-
-type Email struct {
-	emailId string
-	title   string
-	content string
-}
-
 func main() {
-	var (
-		wg sync.WaitGroup
-	)
-	// Fetch emails from emails.txt
-	file, err := os.Open("emails.txt")
-	if err != nil {
-		fmt.Printf("Failed to open emails.txt: %v", err)
-		return
+	fmt.Println("Starting Wealthy Email Processing Service...")
+
+	// Create email service
+	emailService := service.NewEmailService()
+
+	// Add email source providers
+	// fileSourceProvider := providers.NewFileEmailSourceProvider("emails.txt", "file-source")
+	// emailService.AddSourceProvider(fileSourceProvider)
+
+	// Add mock source provider for testing
+	mockEmails := []interfaces.Email{
+		{ID: "mock-1", To: "test1@example.com", Subject: "Test Email 1", Body: "This is a test email"},
+		{ID: "mock-2", To: "test2@example.com", Subject: "Test Email 2", Body: "This is another test email"},
 	}
-	defer file.Close()
+	mockSourceProvider := providers.NewMockEmailSourceProvider("mock-source", mockEmails)
+	emailService.AddSourceProvider(mockSourceProvider)
 
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		emailId := strings.TrimSpace(scanner.Text())
-		if emailId == "" {
-			continue // Skip empty lines
-		}
-		email := Email{
-			emailId: emailId,
-			title:   "Hello",
-			content: "World",
-		}
-		wg.Add(1)
-		go processEmail(email, &wg)
-	}
+	// Add email providers with different rate limits
+	consoleProvider := providers.NewConsoleEmailProvider("console", 10) // 10 emails per second
+	emailService.AddEmailProvider(consoleProvider)
 
-	if err := scanner.Err(); err != nil {
-		fmt.Printf("Error reading emails.txt: %v", err)
-		return
-	}
+	smtpProvider := providers.NewSMTPEmailProvider("smtp", "smtp.gmail.com", 587, "user", "pass", 5) // 5 emails per second
+	emailService.AddEmailProvider(smtpProvider)
 
-	// Wait for all goroutines to complete
-	wg.Wait()
+	sendGridProvider := providers.NewSendGridEmailProvider("sendgrid", "SG.test-api-key", 20) // 20 emails per second
+	emailService.AddEmailProvider(sendGridProvider)
 
-	// Process each email
-	// for _, email := range emails {
-	// 	processEmail(email)
-	// }
-
+	// Run the service with graceful shutdown
+	emailService.RunWithGracefulShutdown()
 }
-
-// main ==> G1, G2, .. No Of emails
