@@ -24,6 +24,10 @@ type EmailService struct {
 	ctx             context.Context
 	cancel          context.CancelFunc
 	wg              sync.WaitGroup
+	processedEmails map[string]bool // Track processed email addresses
+	mu              sync.RWMutex    // Protect processedEmails map
+	providerIndex   int64           // For round-robin provider selection
+	providerMu      sync.Mutex      // Protect providerIndex
 }
 
 // NewEmailService creates a new email service
@@ -37,10 +41,11 @@ func NewEmailService() *EmailService {
 	workerPool := worker.NewWorkerPool(5, emailQueue)
 
 	return &EmailService{
-		emailQueue: emailQueue,
-		workerPool: workerPool,
-		ctx:        ctx,
-		cancel:     cancel,
+		emailQueue:      emailQueue,
+		workerPool:      workerPool,
+		ctx:             ctx,
+		cancel:          cancel,
+		processedEmails: make(map[string]bool),
 	}
 }
 
@@ -101,11 +106,20 @@ func (es *EmailService) fetchAndQueueEmails() {
 					continue
 				}
 
-				// Queue emails for processing
+				// Queue emails for processing (with deduplication)
 				for _, email := range emails {
+					// Check if this email has already been processed
+					es.mu.RLock()
+					alreadyProcessed := es.processedEmails[email.To]
+					es.mu.RUnlock()
+
+					if alreadyProcessed {
+						continue // Skip this email as it's already been processed
+					}
+
 					// Distribute emails across available providers
 					provider := es.selectProvider()
-
+					fmt.Printf("Selected provider: %s\n", provider.GetName())
 					job := queue.EmailJob{
 						ID:         fmt.Sprintf("%s-%d", email.ID, time.Now().UnixNano()),
 						Email:      email,
@@ -117,6 +131,12 @@ func (es *EmailService) fetchAndQueueEmails() {
 
 					if err := es.emailQueue.Enqueue(job); err != nil {
 						log.Printf("Error queuing email %s: %v", email.ID, err)
+					} else {
+						// Mark this email as processed
+						es.mu.Lock()
+						es.processedEmails[email.To] = true
+						es.mu.Unlock()
+						log.Printf("Queued email for %s (total processed: %d)", email.To, len(es.processedEmails))
 					}
 				}
 			}
@@ -127,14 +147,20 @@ func (es *EmailService) fetchAndQueueEmails() {
 	}
 }
 
-// selectProvider selects an email provider (round-robin for now)
+// selectProvider selects an email provider using round-robin
 func (es *EmailService) selectProvider() interfaces.EmailProvider {
 	if len(es.emailProviders) == 0 {
 		return nil
 	}
-	// Simple round-robin selection
-	index := time.Now().UnixNano() % int64(len(es.emailProviders))
-	return es.emailProviders[index]
+
+	// Thread-safe round-robin selection
+	es.providerMu.Lock()
+	defer es.providerMu.Unlock()
+
+	provider := es.emailProviders[es.providerIndex]
+	es.providerIndex = (es.providerIndex + 1) % int64(len(es.emailProviders))
+
+	return provider
 }
 
 // reportStats periodically reports service statistics
@@ -170,6 +196,13 @@ func (es *EmailService) reportStats() {
 				totalFailed += stats.JobsFailed
 			}
 			fmt.Printf("  Total Processed: %d, Total Failed: %d\n", totalProcessed, totalFailed)
+
+			// Show deduplication stats
+			es.mu.RLock()
+			uniqueEmailsProcessed := len(es.processedEmails)
+			es.mu.RUnlock()
+			fmt.Printf("Deduplication Stats:\n")
+			fmt.Printf("  Unique Emails Processed: %d\n", uniqueEmailsProcessed)
 			fmt.Printf("========================\n\n")
 		}
 	}
